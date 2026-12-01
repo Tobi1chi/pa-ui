@@ -1,0 +1,9 @@
+{
+  "name": "@pa-ui/fake-services",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "engines": { "dsh": "0.2.2-rc.5" },
+  "exports": { ".": "./plugin.mjs", "./package.json": "./package.json" },
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+}

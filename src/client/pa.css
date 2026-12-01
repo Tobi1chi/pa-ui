@@ -1,0 +1,21 @@
+/* PA 模式下对 DSH 原有外框的少量调整。 */
+:root[data-pa-ui='pa'] nav:has(+ * > [data-slot='sidebar.workspaces']) { display: none; }
+/* 品牌区在 DSH 里是「新建会话」按钮，PA 模式下只是个名字 */
+:root[data-pa-ui='pa'] button:has([data-slot='sidebar.brand.name']) { visibility: hidden; pointer-events: none; }
+:root[data-pa-ui='pa'] button:has([data-slot='sidebar.brand.name']) > * { visibility: visible; }
+
+/* 对话列：气泡之间拉开，过程行贴近 */
+:root[data-pa-ui='pa'] [data-chat-flow-kind='pa-say'] { --dsh-chat-flow-gap: 10px; }
+:root[data-pa-ui='pa'] [data-chat-flow-kind='turn-process'] { --dsh-chat-flow-gap: 10px !important; }
+:root[data-pa-ui='pa'] [data-chat-flow-kind='turn-process'] + * { --dsh-chat-flow-gap: 6px !important; }
+:root[data-pa-ui='pa'] [data-chat-flow-kind='user'],
+:root[data-pa-ui='pa'] [data-chat-flow-kind='steering'] { --dsh-chat-flow-gap: 16px; }
+
+/* 轮次、token、上下文这些读数只对编程有用 */
+:root[data-pa-ui='pa'] [data-composer-dock] { visibility: hidden; height: 12px; min-height: 0; overflow: hidden; padding-block: 0; }
+
+/* 窄屏抽屉布局：「今天」的页头自己给侧栏按钮留了位置，不用再空一行 */
+:root[data-pa-ui='pa'] [data-sidebar-drawer] [data-global-panel]:has([data-pa-today]) { padding-top: 0; }
+
+/* 右侧栏只留文件预览这类，不从这里开终端和工作区文件 */
+:root[data-pa-ui='pa'] [data-dockkit-add-tab] { display: none; }
