@@ -1,4 +1,5 @@
 /** node 半边与网页半边共用的数据形状。 */
+import type { Identity } from './identity.ts'
 
 export interface AgendaEvent {
   id: string
@@ -29,6 +30,7 @@ export interface Todo {
 export interface PaAgenda {
   timeZone: string
   events(range: { from: string; to: string }): AgendaEvent[]
+  readEvent?(id: string): AgendaEvent | undefined
   addEvent(e: Omit<AgendaEvent, 'id' | 'source' | 'repeat'>): AgendaEvent
   updateEvent(id: string, p: Partial<AgendaEvent>): AgendaEvent
   removeEvent(id: string, options?: { occurrence?: string | boolean }): unknown
@@ -44,17 +46,41 @@ export interface Card {
   goal: string
   status: string
   owner?: string
+  known?: string
   next?: string
   waiting?: string
   deadline?: string | null
   updatedAt?: string
+  closed?: boolean
+  closedAt?: string
+  refs?: readonly (string | CardRef)[]
+  history?: readonly CardMessage[]
 }
 
+export interface CardRef { ref: string; title?: string; date?: string }
+export interface CardMessage { id: string; body: string; summary?: string; createdAt: number; from?: string; refs?: readonly string[] }
+
+export interface ActivityItem { id: string; at: number; title: string; source: string; cardId?: string }
+export interface DigestItem { id: string; title: string; source: string; refs: string[] }
+export interface SurfacingCause { cause: 'notify' | 'reminder' | 'morning'; reason: string; causeMessageId: string }
+export interface CardMail { id: string; subject: string; date: string; text: string; from: { name?: string; address: string }; webUrl?: string; nextOffset?: number }
+export interface MailSummary { id: string; subject: string; date: string; excerpt: string; from: { name?: string; address: string } }
+export interface BrowserStatus { running: boolean; url?: string; title?: string; step?: number; active: boolean; waiting: boolean; paused: boolean; takenOver: boolean; previewImage?: string }
+export type BrowserAction = 'pause' | 'resume' | 'takeOver' | 'handBack'
 export interface Reminder { id: string; at: string; note: string }
 
-export interface ChannelStatus { id: string; state: string; detail?: string; bound?: boolean }
+export interface ChannelStatus {
+  id: string
+  state: string
+  detail?: string
+  bound?: boolean
+  since?: number
+  lastInboundAt?: number
+  lastOutboundAt?: number
+}
 
-export interface Bootstrap { sessionId: string; cwd: string; timeZone: string }
+export interface Bootstrap { sessionId: string; cwd: string; timeZone: string; identity: Identity }
+export interface AgendaDay { date: string; events: AgendaEvent[] | null }
 
 export interface DaySnapshot {
   date: string
@@ -63,10 +89,17 @@ export interface DaySnapshot {
   /** null：没装日程服务 */
   events: AgendaEvent[] | null
   todos: Todo[] | null
-  /** null：总线没有读接口，页面隐藏这块 */
+  /** null：总线没有读接口 */
   cards: Card[] | null
+  closedCards?: Card[] | null
   reminders: Reminder[] | null
   channels: ChannelStatus[] | null
+  mailReadable?: boolean
+  activity?: Record<string, number> | null
+  recent?: ActivityItem[] | null
+  digest?: DigestItem[] | null
+  nextDigestAt?: string
+  mail?: MailSummary[] | null
 }
 
 /** 页面可以发起的修改；字段为 null 表示清掉。 */

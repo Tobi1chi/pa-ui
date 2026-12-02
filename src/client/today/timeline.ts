@@ -150,11 +150,12 @@ const STATUS: Record<string, { text: string; tone: 'active' | 'wait' | 'bad' | '
   'waiting-external': { text: '等对方', tone: 'wait' }, scheduled: { text: '已安排', tone: 'wait' }, paused: { text: '搁置', tone: 'wait' },
   blocked: { text: '卡住了', tone: 'bad' }, failed: { text: '出错', tone: 'bad' }, stuck: { text: '卡住了', tone: 'bad' },
   done: { text: '完成', tone: 'done' }, closed: { text: '完成', tone: 'done' },
+  cancelled: { text: '已取消', tone: 'done' }, canceled: { text: '已取消', tone: 'done' },
 }
 export function cardStatus(card: Card): { text: string; tone: 'active' | 'wait' | 'bad' | 'done' } {
   const text = card.status.trim()
   // 状态是 agent 随手写的话，认得出的给个颜色，认不出就照写。
-  return STATUS[text] ?? { text: text || '进行中', tone: /卡|失败|出错|异常/.test(text) ? 'bad' : /等|待|搁|暂停/.test(text) ? 'wait' : /完成|办好|结束/.test(text) ? 'done' : 'active' }
+  return STATUS[text] ?? { text: text || '进行中', tone: /卡|失败|出错|异常/.test(text) ? 'bad' : /等|待|搁|暂停/.test(text) ? 'wait' : /完成|办好|结束|取消|关闭/.test(text) ? 'done' : 'active' }
 }
 
 export function upcoming(reminders: readonly Reminder[], now: number): Reminder[] {

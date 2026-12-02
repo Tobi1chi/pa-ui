@@ -1,31 +1,33 @@
-/** node 半边：给页面读写「今天」数据的三个路由，全部走 DSH 自己的登录校验。 */
+/** PA 网页接口，沿用 DSH 网页的登录校验。 */
 import { mkdir } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
+import type {} from '@deepseek-ai/cordis-plugin-loader'
 import type {} from '@deepseek-ai/dsh-host-webserver'
-import { dateOf, isDate } from '../shared/time.ts'
+import { dateOf, daysBetween, isDate } from '../shared/time.ts'
+import type { Identity } from '../shared/identity.ts'
 import type { Action, Bootstrap } from '../shared/types.ts'
-import { applyAction, readDay, type Services } from './day.ts'
+import { avatars } from './avatar.ts'
+import { applyAction, readAgendaDays, readDay, type Services } from './day.ts'
+import { installIdentity, preferenceFields, readPreferences } from './identity.ts'
+import { installExtensionSkill } from './skill.ts'
+import { installBrowser, type BrowserService } from './browser.ts'
+import { readCardMail, resolveCardRefs, type MailSource } from './cardReferences.ts'
 
 export const name = 'pa-ui'
 export const inject = ['webServer', 'connection']
 
-export interface Config {
-  /** 主 agent 的会话 id */
-  mainSessionId?: string
-  /** PA 数据目录；主会话的工作目录是它下面的 workspace */
-  dataDir?: string
-  /** 没有日程服务时页面用的时区 */
-  timeZone?: string
-}
-export const Config: z<Config> = z.object({
+export const Config = z.object({
   mainSessionId: z.string().default('pa-main'),
   dataDir: z.string(),
   timeZone: z.string(),
+  browserProxyTarget: z.string(),
+  ...preferenceFields,
 })
+export type Config = ReturnType<typeof Config>
 
 const MAX_BODY = 64 * 1024
 
@@ -47,31 +49,42 @@ async function body(req: IncomingMessage): Promise<unknown> {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
 }
 
-export function apply(ctx: Context, config: Config): void {
+export async function apply(ctx: Context, config: Config): Promise<void> {
   const dataDir = config.dataDir ?? process.env.PA_DATA_DIR ?? join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'pa')
   const cwd = resolve(dataDir, 'workspace')
+  const sessionId = config.mainSessionId ?? 'pa-main'
+  const avatar = await avatars(resolve(dataDir))
+  const identity = (): Identity => ({ ...readPreferences(config), avatars: { ...avatar.files } })
+  installIdentity(ctx, config, sessionId)
+  installExtensionSkill(ctx)
+  const jobs = () => ctx.get('paJobs') as { nextDigestAt?(): string; onChange?(cb: () => void): () => void } | undefined
   const services: Services = {
     agenda: () => ctx.get('paAgenda') as never,
     bus: () => ctx.get('paAgentmsg') as never,
     gateway: () => ctx.get('paImGateway') as never,
+    mail: () => ctx.get('paMailSource') as MailSource | undefined,
+    nextDigestAt: () => jobs()?.nextDigestAt?.(),
   }
   const timeZone = () => services.agenda()?.timeZone ?? config.timeZone ?? process.env.TZ ?? Intl.DateTimeFormat().resolvedOptions().timeZone
 
   /** 沿用 DSH 的 Host/Origin 检查和登录校验。 */
-  const rejected = (req: IncomingMessage, res: ServerResponse): boolean => {
+  const authenticate = (req: IncomingMessage) => {
     const connection = Reflect.get(ctx, 'connection') as { requestRejection(r: IncomingMessage): 401 | 403 | undefined }
-    const status = connection.requestRejection(req)
+    return connection.requestRejection(req)
+  }
+  const rejected = (req: IncomingMessage, res: ServerResponse): boolean => {
+    const status = authenticate(req)
     if (status === undefined) return false
     res.statusCode = status
     res.end()
     return true
   }
-  const route = (path: string, method: 'GET' | 'POST', handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>) => {
+  const route = (path: string, methods: string, handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>) => {
     ctx.effect(() => ctx.webServer.register({
       kind: 'exact', path,
       handler: async (req, res) => {
         if (rejected(req, res)) return
-        if (req.method !== method) { res.statusCode = 405; res.setHeader('allow', method); res.end(); return }
+        if (!methods.split(', ').includes(req.method ?? '')) { res.statusCode = 405; res.setHeader('allow', methods); res.end(); return }
         try { await handler(req, res) }
         catch (error) {
           ctx.get('logger')?.('pa-ui').warn(error)
@@ -81,10 +94,17 @@ export function apply(ctx: Context, config: Config): void {
     }), `pa-ui: ${path}`)
   }
 
+  installBrowser(ctx, {
+    browser: () => ctx.get('paBrowser') as BrowserService | undefined,
+    target: config.browserProxyTarget, agentName: () => identity().agentName, authenticate, body, json,
+  })
+
   route('/pa-ui/bootstrap', 'GET', async (_req, res) => {
     await mkdir(cwd, { recursive: true })
-    json(res, 200, { sessionId: config.mainSessionId ?? 'pa-main', cwd, timeZone: timeZone() } satisfies Bootstrap)
+    json(res, 200, { sessionId, cwd, timeZone: timeZone(), identity: identity() } satisfies Bootstrap)
   })
+
+  route('/pa-ui/avatar', 'GET, POST, DELETE', (req, res) => avatar.handle(req, res, notifyIdentity))
 
   route('/pa-ui/day', 'GET', (req, res) => {
     const date = new URL(req.url ?? '/', 'http://x').searchParams.get('date') ?? ''
@@ -100,8 +120,61 @@ export function apply(ctx: Context, config: Config): void {
     notify()
   })
 
+  const readCard = (id: string) => {
+    const bus = services.bus()
+    return bus?.cardDetail?.(id) ?? bus?.openCards?.().find(card => card.id === id)
+      ?? bus?.closedCards?.().find(card => card.id === id)
+  }
+
+  route('/pa-ui/card', 'GET', (req, res) => {
+    const id = new URL(req.url ?? '/', 'http://x').searchParams.get('id') ?? ''
+    const card = readCard(id)
+    if (!card) return json(res, 404, { error: '没有找到这件事' })
+    json(res, 200, resolveCardRefs(card, services.agenda(), timeZone()))
+  })
+
+  route('/pa-ui/model-roles', 'GET', (_req, res) => {
+    json(res, 200, services.bus()?.modelRoles?.() ?? [])
+  })
+
+  route('/pa-ui/surfacing', 'GET', (req, res) => {
+    const callId = new URL(req.url ?? '/', 'http://x').searchParams.get('call') ?? ''
+    const record = services.bus()?.surfacingForCall?.(callId)
+    json(res, 200, record ? { cause: record.cause, reason: record.reason, causeMessageId: record.causeMessageId } : null)
+  })
+
+  route('/pa-ui/card-mail', 'GET', (req, res) => {
+    const params = new URL(req.url ?? '/', 'http://x').searchParams
+    const mail = services.mail?.()
+    const card = readCard(params.get('card') ?? '')
+    const offset = Math.max(0, Math.trunc(Number(params.get('offset')) || 0))
+    let contents: ReturnType<typeof readCardMail> = undefined
+    try { contents = mail && readCardMail(mail, card, params.get('ref') ?? '', offset, params.get('message') ?? undefined) }
+    catch { /* The source may have removed the archived message. */ }
+    if (!contents?.length) return json(res, 404, { error: '没有找到这封邮件' })
+    json(res, 200, contents)
+  })
+
+  route('/pa-ui/agenda', 'GET', (req, res) => {
+    const params = new URL(req.url ?? '/', 'http://x').searchParams
+    const from = params.get('from') ?? ''
+    const to = params.get('to') ?? ''
+    const count = daysBetween(from, to) + 1
+    if (!isDate(from) || !isDate(to) || !(count >= 1 && count <= 42))
+      throw new Error('日期范围无效')
+    json(res, 200, readAgendaDays(services, from, count, timeZone()))
+  })
+
   // 页面的变化通知：日程有变就推一下，页面收到后重新读。
   const streams = new Set<ServerResponse>()
+  const sendIdentity = (res: ServerResponse, current: Identity) => {
+    res.write(`event: identity\ndata: ${JSON.stringify(current)}\n\n`)
+  }
+  const notifyIdentity = () => {
+    const current = identity()
+    for (const res of streams) sendIdentity(res, current)
+  }
+  ctx.on('loader/volatile-update', notifyIdentity)
   let pending: NodeJS.Timeout | undefined
   const notify = () => {
     pending ??= setTimeout(() => {
@@ -109,25 +182,28 @@ export function apply(ctx: Context, config: Config): void {
       for (const res of streams) res.write('event: change\ndata: {}\n\n')
     }, 30)
   }
-  route('/pa-ui/events', 'GET', (req, res) => {
+  route('/pa-ui/events', 'GET', (_req, res) => {
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-accel-buffering': 'no' })
     res.write('retry: 3000\n\n')
     streams.add(res)
+    sendIdentity(res, identity())
     const beat = setInterval(() => res.write(': beat\n\n'), 25_000)
-    req.on('close', () => { clearInterval(beat); streams.delete(res) })
+    res.on('close', () => { clearInterval(beat); streams.delete(res) })
   })
 
   const watched = new Map<string, { service: unknown; off: (() => void) | undefined }>()
-  const watch = (key: 'paAgenda' | 'paAgentmsg') => {
-    const service = key === 'paAgenda' ? services.agenda() : services.bus()
+  const watchers = { paAgenda: services.agenda, paAgentmsg: services.bus, paImGateway: services.gateway, paJobs: jobs }
+  const watch = (key: keyof typeof watchers) => {
+    const service = watchers[key]()
     if (watched.get(key)?.service === service) return
     watched.get(key)?.off?.()
     watched.set(key, { service, off: service?.onChange?.(notify) })
     notify()
   }
-  ctx.on('internal/service', (key: string) => { if (key === 'paAgenda' || key === 'paAgentmsg') watch(key) })
-  watch('paAgenda')
-  watch('paAgentmsg')
+  ctx.on('internal/service', (key: string) => {
+    if (key === 'paAgenda' || key === 'paAgentmsg' || key === 'paImGateway' || key === 'paJobs') watch(key)
+  })
+  for (const key of Object.keys(watchers) as (keyof typeof watchers)[]) watch(key)
   ctx.effect(() => () => {
     for (const { off } of watched.values()) off?.()
     clearTimeout(pending)

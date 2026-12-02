@@ -2,14 +2,17 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionTarget } from '@deepseek-ai/dsh-api-session-controller/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
+import type { ConversationController } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { SubagentAddress } from '@deepseek-ai/dsh-subagent/client'
-import { bootstrap } from './api.ts'
+import { DEFAULT_IDENTITY, type Identity } from '../shared/identity.ts'
+import { bootstrap, watchIdentity } from './api.ts'
 
 export type Mode = 'pa' | 'coding'
-export type View = 'chat' | 'today'
-export const TODAY_PANEL = 'pa-today' as MainPanelId
+export type View = 'chat' | 'board' | 'events'
+export const BOARD_PANEL = 'pa-board' as MainPanelId
+export const EVENTS_PANEL = 'pa-events' as MainPanelId
 
 export interface PaState {
   mode: Mode
@@ -18,9 +21,14 @@ export interface PaState {
   mainId: SessionId | undefined
   phase: 'loading' | 'ready' | 'error'
   error: string | undefined
-  /** 每点一次侧栏的「今天」加一，页面回到当天 */
-  todayTick: number
+  identity: Identity
+  timeZone: string
+  boardEditing: boolean
+  boardFull: boolean
+  boardDate?: string
+  eventId?: string
 }
+export type UsePa = <T>(select: (state: PaState) => T) => T
 
 const KEY = { mode: 'pa-ui.mode', view: 'pa-ui.view', coding: 'pa-ui.coding', main: 'pa-ui.main' }
 const load = (key: string): string | null => { try { return localStorage.getItem(key) } catch { return null } }
@@ -28,26 +36,28 @@ const load = (key: string): string | null => { try { return localStorage.getItem
 const loadMode = (): string | null => { try { return sessionStorage.getItem(KEY.mode) } catch { return null } }
 const saveMode = (value: string): void => { try { sessionStorage.setItem(KEY.mode, value) } catch { /* 无痕模式下不记 */ } }
 const save = (key: string, value: string): void => { try { localStorage.setItem(key, value) } catch { /* 无痕模式下不记 */ } }
-
-/** ui-conversation 的会话发送口，没有公开类型 */
-interface ConversationLike { cancel(): Promise<void>; sendSession(session: object, text: string, files: [], mode: 'queue' | 'steer'): Promise<{ kind: 'success' | 'error' }> }
+const savedView = load(KEY.view)
 
 type CodingTarget = SessionId | SubagentAddress
 
 export class PaController {
   readonly state = createSnapshotStore<PaState>({
     mode: loadMode() === 'coding' ? 'coding' : 'pa',
-    view: load(KEY.view) === 'today' ? 'today' : 'chat',
+    view: savedView === 'chat' || savedView === 'events' ? savedView : 'board',
     mainId: (load(KEY.main) ?? undefined) as SessionId | undefined,
     phase: 'loading',
     error: undefined,
-    todayTick: 0,
+    identity: DEFAULT_IDENTITY,
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    boardEditing: false,
+    boardFull: false,
   })
   /** 已经落到 PA 的会话上；在那之前别的会话被打开算启动恢复，之后算用户自己去的 */
   private settled = false
   private attempt = 0
   private uninstall: (() => void) | undefined
   private coding: CodingTarget | undefined
+  private hasIdentityEvent = false
 
   private readonly ctx: Context
   private readonly install: () => () => void
@@ -60,8 +70,17 @@ export class PaController {
 
   start(): () => void {
     const stop = this.ctx.sessions.list.subscribe(() => { this.reconcile() })
+    const stopIdentity = watchIdentity(identity => {
+      this.hasIdentityEvent = true
+      this.setIdentity(identity)
+    })
+    this.setIdentity(this.state.getSnapshot().identity)
     if (this.state.getSnapshot().mode === 'pa') this.enter()
-    return () => { stop(); this.attempt++; this.uninstall?.(); this.uninstall = undefined; delete document.documentElement.dataset.paUi }
+    return () => {
+      stop(); stopIdentity(); this.attempt++; this.uninstall?.(); this.uninstall = undefined
+      delete document.documentElement.dataset.paUi
+      document.documentElement.style.removeProperty('--pa-accent')
+    }
   }
 
   setMode(mode: Mode): void {
@@ -77,15 +96,36 @@ export class PaController {
   openChat(): void {
     this.setView('chat')
     const { mainId, phase } = this.state.getSnapshot()
-    if (phase !== 'ready' || mainId === undefined) { void this.openHome(); return }
+    if (phase !== 'ready' || mainId === undefined) {
+      this.ctx.layout.selectPanel(null)
+      void this.openHome()
+      return
+    }
     if (this.current() === mainId) this.ctx.layout.selectPanel(null)
     else this.ctx.uiWorkspace.openSession(mainId)
   }
 
-  openToday(): void {
-    this.setView('today')
-    this.patch({ todayTick: this.state.getSnapshot().todayTick + 1 })
-    this.ctx.layout.selectPanel(TODAY_PANEL)
+  openBoard(editing = false, date?: string): void {
+    this.setView('board')
+    this.patch({ boardEditing: editing, boardFull: editing || date !== undefined, boardDate: date })
+    if (this.state.getSnapshot().mode === 'coding') this.setMode('pa')
+    else this.ctx.layout.selectPanel(BOARD_PANEL)
+  }
+
+  openEvents(eventId?: string): void {
+    this.setView('events')
+    this.patch({ eventId })
+    this.ctx.layout.selectPanel(EVENTS_PANEL)
+  }
+
+  selectEvent(eventId?: string): void { this.patch({ eventId }) }
+  selectBoardDate(boardDate?: string): void { this.patch({ boardDate }) }
+  setBoardFull(boardFull: boolean): void { this.patch({ boardFull }) }
+  setBoardEditing(boardEditing: boolean): void { this.patch({ boardEditing }) }
+
+  private setIdentity(identity: Identity): void {
+    document.documentElement.style.setProperty('--pa-accent', identity.accent)
+    this.patch({ identity })
   }
 
   openTask(address: SubagentAddress): void {
@@ -94,7 +134,7 @@ export class PaController {
   }
 
   async stopTask(id: SessionId): Promise<void> {
-    await (this.ctx.sessions.scope(id)?.get('conversation') as ConversationLike | undefined)?.cancel()
+    await this.ctx.sessions.scope(id)?.get('conversation')?.cancel()
   }
 
   /** 子任务的名字；不认识就没有。 */
@@ -110,11 +150,15 @@ export class PaController {
   /** 把一句话作为用户消息发给主会话；PA 正跑着就插话，同一轮就能看到。 */
   async say(text: string): Promise<void> {
     const { mainId } = this.state.getSnapshot()
-    const session = mainId === undefined ? undefined : this.ctx.sessions.binding(mainId)?.session
-    const conversation = mainId === undefined ? undefined : this.ctx.sessions.scope(mainId)?.get('conversation') as ConversationLike | undefined
-    if (session === undefined || conversation === undefined) throw new Error('对话还没打开')
-    const outcome = await conversation.sendSession(session, text, [], session.getSnapshot().running ? 'steer' : 'queue')
-    if (outcome.kind !== 'success') throw new Error('请再试一次')
+    if (mainId === undefined) throw new Error('对话还没打开')
+    await this.ctx.sessions.using(mainId, { source: 'controllerOperation' }, async reference => {
+      const { session } = await reference.ready
+      // IConversation.send 总是排队；发送并插话共用 composer 的会话入口。
+      const conversation = this.ctx.sessions.scope(mainId)?.get('conversation') as ConversationController | undefined
+      if (!conversation) throw new Error('对话还没打开')
+      const outcome = await conversation.sendSession(session, text, [], session.getSnapshot().running ? 'steer' : 'queue')
+      if (outcome.kind !== 'success') throw new Error('请再试一次')
+    })
   }
 
   /** 主栏里正开着的会话。 */
@@ -135,7 +179,9 @@ export class PaController {
     document.documentElement.dataset.paUi = 'pa'
     this.uninstall ??= this.install()
     this.settled = false
-    if (this.state.getSnapshot().view === 'today') this.ctx.layout.selectPanel(TODAY_PANEL)
+    const { view } = this.state.getSnapshot()
+    if (view === 'board') this.ctx.layout.selectPanel(BOARD_PANEL)
+    if (view === 'events') this.ctx.layout.selectPanel(EVENTS_PANEL)
     void this.openHome()
   }
 
@@ -165,19 +211,19 @@ export class PaController {
     try {
       const [home] = await Promise.all([bootstrap(), this.listReady()])
       if (attempt !== this.attempt) return
+      if (!this.hasIdentityEvent) this.setIdentity(home.identity)
       const id = home.sessionId as SessionId
       save(KEY.main, id)
       if (this.ctx.sessions.list.getSnapshot().byId[id] === undefined) {
         await this.ctx.sessions.create({ sessionId: id, cwd: home.cwd })
         if (attempt !== this.attempt) return
       }
-      this.patch({ mainId: id })
+      this.patch({ mainId: id, timeZone: home.timeZone })
       this.remember()
-      // openSession 会把主栏切回对话；停在「今天」时再切回去。
-      const today = this.ctx.layout.panelInfo.getSnapshot().activePanelId === TODAY_PANEL
+      const panel = this.ctx.layout.panelInfo.getSnapshot().activePanelId
       const target: SessionTarget = id
       this.ctx.uiWorkspace.openSession(target)
-      if (today) this.ctx.layout.selectPanel(TODAY_PANEL)
+      if (panel === BOARD_PANEL || panel === EVENTS_PANEL) this.ctx.layout.selectPanel(panel)
       this.settled = true
       this.patch({ phase: 'ready', error: undefined })
     } catch (error) {

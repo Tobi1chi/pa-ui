@@ -8,9 +8,14 @@ import {
 import type { PaController, PaState } from '../mode.ts'
 import { Markdown } from '../ui/Markdown.tsx'
 import { Row, firstLine } from '../ui/Row.tsx'
-import { duration } from '../today/timeline.ts'
+import { sourceName } from '../ui/sources.ts'
+import { clock, duration } from '../today/timeline.ts'
 import { Bubble, ChannelTag, Meta } from './Bubble.tsx'
 import { channelOf, contentText, noteOf, replyView, taskText, turnFacts, type NodeLike, type NoteIcon } from './classify.ts'
+import { chatFacts } from './filter.ts'
+import { inboxEntries, nextInboxReply } from './inbox.ts'
+import type { SayData } from './say.ts'
+import { useSurfacing } from './useSurfacing.ts'
 import css from './chat.module.css'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -126,6 +131,7 @@ export const NoteRow = memo(function NoteRow(props: NodeProps) {
   if (channelOf(source) !== undefined) return <UserRow {...props} />
   // 每轮都带的例行背景，用户看了没用
   if (['time-context', 'runtime-context', 'agent-instructions', 'pa-imgateway'].includes((source as { kind?: string } | undefined)?.kind ?? '')) return null
+  if (note.icon === 'inbox') return <InboxRows {...props} body={note.body} />
   const task = note.task === undefined ? undefined : props.controller.taskLabel(note.task)
   return (
     <Row icon={NOTE_ICONS[note.icon]} title={task === undefined ? note.title : `${note.title} · ${task}`}
@@ -134,6 +140,27 @@ export const NoteRow = memo(function NoteRow(props: NodeProps) {
     </Row>
   )
 })
+
+function InboxRows({ node, useChat, usePa, body }: NodeProps & { body: string }) {
+  const turn = turnOf(node)?.turn as number | undefined
+  const agentName = usePa(s => s.identity.agentName)
+  const timeZone = usePa(s => s.timeZone)
+  const entries = useMemo(() => inboxEntries(body), [body])
+  const reply = useChat(s => turn === undefined || !entries.some(entry => entry.id)
+    ? undefined : nextInboxReply(turnNodes(s, turn), node.anchorSeq))
+  const surfacing = useSurfacing((reply?.data as SayData | undefined)?.callId)
+  const inferredId = useChat(s => surfacing === null && turn !== undefined && reply
+    ? chatFacts(turnNodes(s, turn)).messageCauses.get(reply.anchorSeq)?.messageId : undefined)
+  const coveredId = surfacing?.causeMessageId ?? inferredId
+  const stamp = typeof node.data.time === 'number' ? clock(node.data.time, timeZone) : undefined
+  return <>{entries.map((entry, index) => {
+    if (entry.id && entry.id === coveredId) return null
+    const title = [entry.source ? sourceName(entry.source, agentName) : '收件箱', entry.stamp ?? stamp].filter(Boolean).join(' · ')
+    return <Row key={entry.id ?? index} icon={NOTE_ICONS.inbox} title={title} summary={entry.text && firstLine(entry.text)}>
+      {entry.text || null}
+    </Row>
+  })}</>
+}
 
 /** 一轮做完之后那行「做了几步」。 */
 export const Process = memo(function Process({ node, sessionId, turnProcess, useChat, usePa }: NodeProps) {

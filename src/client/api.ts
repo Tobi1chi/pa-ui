@@ -1,4 +1,5 @@
-import type { Action, Bootstrap, DaySnapshot } from '../shared/types.ts'
+import type { Action, AgendaDay, Bootstrap, BrowserAction, BrowserStatus, Card, CardMail, DaySnapshot, SurfacingCause } from '../shared/types.ts'
+import type { AvatarSlot, Identity } from '../shared/identity.ts'
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response
@@ -12,14 +13,44 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const bootstrap = (): Promise<Bootstrap> => call('/pa-ui/bootstrap')
 export const readDay = (date: string | undefined): Promise<DaySnapshot> => call(`/pa-ui/day${date ? `?date=${date}` : ''}`)
+export const readAgenda = (from: string, to: string): Promise<AgendaDay[]> => call(`/pa-ui/agenda?from=${from}&to=${to}`)
+export const readCard = (id: string, signal?: AbortSignal): Promise<Card> => call('/pa-ui/card?' + new URLSearchParams({ id }), { signal })
+export const readCardMail = (card: string, ref: string, offset = 0, signal?: AbortSignal, message?: string): Promise<CardMail[]> =>
+  call('/pa-ui/card-mail?' + new URLSearchParams({ card, ref, offset: String(offset), ...(message ? { message } : {}) }), { signal })
+export const readSurfacing = (callId: string, signal?: AbortSignal): Promise<SurfacingCause | null> =>
+  call('/pa-ui/surfacing?' + new URLSearchParams({ call: callId }), { signal })
+export const browserStatus = (signal?: AbortSignal): Promise<BrowserStatus> => call('/pa-ui/browser/status', { signal })
+export const browserControl = (action: BrowserAction): Promise<Pick<BrowserStatus, 'paused' | 'takenOver'>> =>
+  call('/pa-ui/browser/control', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action }) })
+export const updateAvatar = (slot: AvatarSlot, file?: File): Promise<unknown> =>
+  call(`/pa-ui/avatar?slot=${slot}`, { method: file ? 'POST' : 'DELETE', body: file })
 export const act = (action: Action): Promise<unknown> =>
   call('/pa-ui/action', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(action) })
 
-/** 日程有变时回调；断线由浏览器自动重连，重连后也回调一次。 */
-export function watchDay(onChange: () => void): () => void {
-  const source = new EventSource('/pa-ui/events')
-  let opened = false
-  source.addEventListener('change', onChange)
-  source.addEventListener('open', () => { if (opened) onChange(); opened = true })
-  return () => { source.close() }
+let source: EventSource | undefined
+interface Listener { change?: () => void; identity?: (value: Identity) => void }
+const listeners = new Set<Listener>()
+
+function watch(listener: Listener): () => void {
+  listeners.add(listener)
+  if (!source) {
+    source = new EventSource('/pa-ui/events')
+    let opened = false
+    source.addEventListener('open', () => {
+      if (opened) for (const entry of listeners) entry.change?.()
+      opened = true
+    })
+    source.addEventListener('change', () => { for (const entry of listeners) entry.change?.() })
+    source.addEventListener('identity', (event: MessageEvent<string>) => {
+      const identity = JSON.parse(event.data) as Identity
+      for (const entry of listeners) entry.identity?.(identity)
+    })
+  }
+  return () => {
+    listeners.delete(listener)
+    if (!listeners.size) { source?.close(); source = undefined }
+  }
 }
+
+export const watchDay = (change: () => void): (() => void) => watch({ change })
+export const watchIdentity = (identity: (value: Identity) => void): (() => void) => watch({ identity })

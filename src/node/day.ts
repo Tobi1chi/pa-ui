@@ -1,29 +1,60 @@
-import { dayRange } from '../shared/time.ts'
-import type { Action, AgendaEvent, Card, ChannelStatus, DaySnapshot, PaAgenda, Reminder, Todo } from '../shared/types.ts'
+import { addDays, dateOf, dayRange, weekStart } from '../shared/time.ts'
+import type { Action, ActivityItem, AgendaDay, AgendaEvent, Card, ChannelStatus, DaySnapshot, DigestItem, PaAgenda, Reminder, SurfacingCause, Todo } from '../shared/types.ts'
+import { resolveCardRefs, type MailSource } from './cardReferences.ts'
 
 export interface Services {
   agenda(): PaAgenda | undefined
-  bus(): { openCards?(): Card[]; reminders?(): Reminder[]; onChange?(cb: () => void): () => void } | undefined
-  gateway(): { status?(): ChannelStatus[] } | undefined
+  bus(): {
+    modelRoles?(): { id: string; name: string; main?: boolean; defaultModel?: string }[]
+    openCards?(): Card[]; closedCards?(limit?: number): Card[]; cardDetail?(id: string): Card | null
+    reminders?(): Reminder[]; onChange?(cb: () => void): () => void
+    activityCounts?(range: { from: string; to: string; timeZone: string }): Record<string, number>
+    recentActivity?(options: { from: number; limit: number }): ActivityItem[]
+    pendingDigest?(): DigestItem[]
+    surfacingForCall?(callId: string): SurfacingCause | undefined
+  } | undefined
+  nextDigestAt?(): string | undefined
+  gateway(): { status?(): ChannelStatus[]; onChange?(cb: () => void): () => void } | undefined
+  mail?(): MailSource | undefined
 }
 
 /** 某个服务出错时只丢那一块，不让整页打不开。 */
-function part<T>(read: () => T[] | undefined): T[] | null {
+function part<T>(read: () => T | undefined): T | null {
   try { return read() ?? null } catch (error) { console.warn('[pa-ui]', error); return null }
 }
 
 export function readDay(services: Services, date: string, timeZone: string, now = Date.now()): DaySnapshot {
   const { from, to } = dayRange(date, timeZone)
+  const today = dateOf(now, timeZone)
+  const bus = services.bus()
   return {
     date, timeZone, now,
     events: part(() => services.agenda()?.events({ from, to })),
     todos: part(() => services.agenda()?.todos({ includeDone: true })),
-    cards: part(() => services.bus()?.openCards?.()),
+    cards: part(() => bus?.openCards?.().map(card => resolveCardRefs(bus.closedCards ? { ...card, closed: false } : card, services.agenda(), timeZone))),
+    closedCards: part(() => bus?.closedCards?.()),
+    activity: part(() => bus?.activityCounts?.({ from: addDays(weekStart(today), -175), to: today, timeZone })),
+    recent: part(() => bus?.recentActivity?.({ from: dayRange(addDays(today, -2), timeZone).fromMs, limit: 9 })),
+    digest: part(() => bus?.pendingDigest?.()),
+    nextDigestAt: services.nextDigestAt?.(),
+    mail: part(() => services.mail?.()?.search?.({ limit: 3, folder: 'inbox' })),
     reminders: part(() => services.bus()?.reminders?.()),
-    channels: part(() => services.gateway()?.status?.().map(({ id, state, detail, bound }) => ({
+    channels: part(() => services.gateway()?.status?.().map(({ id, state, detail, bound, since, lastInboundAt, lastOutboundAt }) => ({
       id, state, ...(detail === undefined ? {} : { detail }), ...(bound === undefined ? {} : { bound }),
+      ...(since === undefined ? {} : { since }), ...(lastInboundAt === undefined ? {} : { lastInboundAt }),
+      ...(lastOutboundAt === undefined ? {} : { lastOutboundAt }),
     }))),
+    ...(services.mail?.() ? { mailReadable: true } : {}),
   }
+}
+
+export function readAgendaDays(services: Services, from: string, count: number, timeZone: string): AgendaDay[] {
+  const agenda = services.agenda()
+  return Array.from({ length: count }, (_, index) => {
+    const date = addDays(from, index)
+    const range = dayRange(date, timeZone)
+    return { date, events: part(() => agenda?.events({ from: range.from, to: range.to })) }
+  })
 }
 
 const title = (value: string): string => {

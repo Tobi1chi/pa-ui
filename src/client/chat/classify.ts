@@ -1,5 +1,7 @@
 /** 消息归类：谁说的、该怎么显示。只看数据，不碰界面。 */
 
+import { INBOX_HEAD } from './inbox.ts'
+
 export type NoteIcon = 'inbox' | 'task' | 'memory' | 'clock' | 'plan' | 'system' | 'mail'
 export interface Note {
   /** 说的是哪个子任务 */
@@ -23,20 +25,13 @@ export function channelOf(source: unknown): string | undefined {
   return str(dict(dict(source).paMessage).channel) || undefined
 }
 
-const CHANNELS: Record<string, string> = {
-  feishu: '飞书', lark: '飞书', telegram: 'Telegram', discord: 'Discord', whatsapp: 'WhatsApp', imessage: 'iMessage',
-  wechat: '微信', weixin: '微信', qq: 'QQ', slack: 'Slack', email: '邮件', sms: '短信', web: '网页',
-}
-export function channelLabel(id: string): string {
-  return CHANNELS[id] ?? CHANNELS[id.split(/[:/-]/)[0] ?? ''] ?? id
-}
+export { channelLabel } from '../ui/sources.ts'
 
 const STOP: Record<string, string> = {
   completed: '子任务完成', aborted: '子任务被停下', error: '子任务出错', 'max-tokens': '子任务没做完', refusal: '子任务被拒绝',
 }
 
 const stripTags = (text: string): string => text.replace(/<\/?[a-z][\w-]*(?:\s[^<>]*)?>/gi, '').trim()
-const INBOX_HEAD = /^【助理收件箱】[^\n]*\n*/
 
 /** 子任务完成通知里给用户看的部分：它最后说的话。 */
 function settledText(content: readonly unknown[]): string {

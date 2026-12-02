@@ -14,7 +14,7 @@ async function run() {
   await mkdir('lib', { recursive: true })
   await build({
     entryPoints: ['src/node/index.ts'], outfile: 'lib/index.js', bundle: true, platform: 'node', format: 'esm',
-    target: 'node24', external: ['@deepseek-ai/*'],
+    target: 'node24', external: ['@deepseek-ai/*', 'ws'],
   })
   const out = await build({
     entryPoints: ['src/client/index.ts'], outfile: 'lib/client.js', bundle: true, platform: 'browser', format: 'cjs',

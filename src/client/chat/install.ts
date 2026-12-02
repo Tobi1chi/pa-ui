@@ -13,7 +13,8 @@ export function installChat(ctx: Context, controller: PaController): (() => void
   return [
     ctx.uiConversation.events.register(sayDefinition as never),
     ctx.slots.inject('main.conversation', () => ctx.slots.register(
-      { name: 'main.conversation', priority: -100, inject: share } as never, Main as never)),
+      { name: 'main.conversation', priority: -100, inject: share,
+        children: { 'pa.chat.rail': { kind: 'list', scope: 'root' } } } as never, Main as never)),
     node('pa-say', Say), node('assistant-step', Step), node('user', UserRow), node('steering', UserRow),
     node('context', NoteRow), node('turn-trigger', NoteRow), node('turn-process', Process),
     node('turn-tail', Nothing), node('system-prompt', Nothing), node('unknown', Nothing),

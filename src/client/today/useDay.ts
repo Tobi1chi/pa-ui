@@ -24,21 +24,24 @@ export function useDay(date: string | undefined): Day {
   const [now, setNow] = useState(Date.now)
   const ticket = useRef(0)
   const writes = useRef(0)
+  const currentDate = useRef(date)
+  currentDate.current = date
 
   const load = useCallback(async () => {
     const mine = ++ticket.current
+    const requested = currentDate.current
     try {
-      const next = await readDay(date)
-      if (mine !== ticket.current || writes.current > 0) return
+      const next = await readDay(requested)
+      if (mine !== ticket.current || requested !== currentDate.current || writes.current > 0) return
       setData(next)
       setError(null)
     } catch (e) {
-      if (mine !== ticket.current) return
+      if (mine !== ticket.current || requested !== currentDate.current) return
       setError(e instanceof Error ? e.message : String(e))
     }
     setNow(Date.now())
     setLoading(false)
-  }, [date])
+  }, [])
 
   useEffect(() => {
     setLoading(true)
@@ -49,7 +52,7 @@ export function useDay(date: string | undefined): Day {
     const visible = () => { if (document.visibilityState === 'visible') refresh() }
     document.addEventListener('visibilitychange', visible)
     return () => { ticket.current++; stop(); clearInterval(timer); document.removeEventListener('visibilitychange', visible) }
-  }, [load])
+  }, [date, load])
 
   const apply = useCallback(async (action: Action, optimistic?: (data: DaySnapshot) => DaySnapshot) => {
     writes.current++

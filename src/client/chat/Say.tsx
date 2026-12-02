@@ -5,7 +5,9 @@ import type { PaController } from '../mode.ts'
 import { Markdown } from '../ui/Markdown.tsx'
 import { Bubble, ChannelTag, Meta } from './Bubble.tsx'
 import { replyAfter, sayOutcome, type NodeLike } from './classify.ts'
+import { chatFacts } from './filter.ts'
 import type { SayData } from './say.ts'
+import { useSurfacing } from './useSurfacing.ts'
 import css from './chat.module.css'
 
 interface ChatSnapshotLike {
@@ -29,12 +31,17 @@ export const Say = memo(function Say({ node, openFile, useChat, controller }: {
   controller: PaController
 }) {
   const data = node.data
+  const turn = node.location?.turn?.turn ?? data.turn
   const reply = useChat(s => data.options.length === 0 ? undefined : replyAfter(s.order, key => s.nodes.get(key), node.anchorSeq))
-  const stopped = useChat(s => data.result === undefined && (data.interrupted || turnClosed(s, node.location?.turn?.turn ?? data.turn)))
+  const stopped = useChat(s => data.result === undefined && (data.interrupted || turnClosed(s, turn)))
+  const inferredCause = useChat(s => chatFacts(s.locations.getTurn(turn).map(key => s.nodes.get(key))).messageCauses.get(node.anchorSeq)?.text)
+  const surfacing = useSurfacing(data.result && !data.result.isError ? data.callId : undefined)
+  const cause = surfacing?.reason || (surfacing ? { notify: '主动提醒', reminder: '到点提醒', morning: '晨报' }[surfacing.cause] : inferredCause)
   const streaming = data.streaming && !stopped
   const outcome = sayOutcome(data, data.result, stopped)
   return (
     <div className={css.paRow}>
+      {cause && <span className={css.cause} data-cause={surfacing?.cause} data-cause-message={surfacing?.causeMessageId}>起因：{cause}</span>}
       <Bubble tone={outcome.state === 'failed' ? 'failed' : undefined}>
         {data.text !== '' && <Markdown text={data.text} streaming={streaming} />}
         {data.files.length > 0 && <div className={css.files}>

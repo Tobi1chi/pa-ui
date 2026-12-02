@@ -62,3 +62,7 @@ export function dayRange(date: string, timeZone: string): { from: string; to: st
   const toMs = zonedMs(addDays(date, 1), '00:00', timeZone)
   return { from: new Date(fromMs).toISOString(), to: new Date(toMs).toISOString(), fromMs, toMs }
 }
+
+export function weekStart(date: string): string {
+  return addDays(date, -((new Date(date + 'T00:00:00Z').getUTCDay() + 6) % 7))
+}

@@ -56,10 +56,11 @@ function defaultStart(date: string, timeZone: string): string {
   return z.date === date && z.hour < 23 ? `${pad(z.hour + 1)}:00` : '09:00'
 }
 
-export function EventEditor({ event, date, timeZone, submit, remove, onClose }: {
+export function EventEditor({ event, date, timeZone, agentName, submit, remove, onClose }: {
   event?: AgendaEvent | undefined
   date: string
   timeZone: string
+  agentName: string
   submit: Submit
   remove: (event: AgendaEvent, once: boolean) => void
   onClose: () => void
@@ -123,7 +124,7 @@ export function EventEditor({ event, date, timeZone, submit, remove, onClose }: 
         : <Button variant="ghost" className={css.danger} disabled={busy} onClick={() => { remove(event, false) }}>删除</Button>)}>
       <Field label="标题">{id => <Input id={id} data-modal-autofocus value={title} onChange={(e) => { setTitle(e.target.value) }} />}</Field>
       {repeating
-        ? <p className={css.hint}>{repeatText(event.repeat!)}重复。标题、地点、备注会改整组；要改时间，直接跟 PA 说。</p>
+        ? <p className={css.hint}>{repeatText(event.repeat!)}重复。标题、地点、备注会改整组；要改时间，直接跟{agentName}说。</p>
         : <>
           <div className={css.fields}>
             <Field label="日期">{id => <Input id={id} type="date" value={day} onChange={(e) => { setDay(e.target.value) }} />}</Field>
