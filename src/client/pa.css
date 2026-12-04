@@ -21,6 +21,7 @@
 [data-pa-avatar] { display: block; flex: none; image-rendering: pixelated; object-fit: contain; }
 .pa-btn, .pa-mini, .pa-link, .pa-field, .pa-segment button { box-sizing: border-box; font: inherit; }
 .pa-btn, .pa-mini { min-height: 36px; padding: 0 14px; border: 1px solid var(--pa-control-border); border-radius: 9px; background: var(--pa-paper); color: var(--pa-ink); font-size: 13px; cursor: pointer; }
+a.pa-btn { display: inline-flex; align-items: center; text-decoration: none; }
 .pa-mini { min-width: 28px; min-height: 28px; padding: 0 8px; border-radius: 7px; border-color: var(--pa-border); color: var(--pa-secondary); font-size: 12px; }
 .pa-btn[data-primary] { background: var(--pa-ink); color: var(--pa-paper); border-color: var(--pa-ink); }
 :is(.pa-btn:not([data-primary]), .pa-mini):hover:not(:disabled) { background: var(--pa-panel); }
